@@ -94,7 +94,7 @@ export interface WarezSearchEntry {
   user_id: number;
   uid: string;
   type: 'movie' | 'series' | 'game' | string;
-  sub_type: string;
+  sub_type: string | null;
   lang: (string | null)[] | null;
   tags: string | null;
   genre: string[];
@@ -104,7 +104,7 @@ export interface WarezSearchEntry {
   title: string;
   original_title: string;
   subtitle: string | null;
-  fulltitle: string;
+  fulltitle: string | null;
   description: string;
   time: string | null;
   cover: string;

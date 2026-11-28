@@ -7,7 +7,6 @@ import { formatErrorMessage, safeNotifyError } from '../ntfy/client';
 import type { Config } from '../config';
 import {
   normalizeTitle,
-  meetsLanguage,
 } from '../matcher';
 import { sleep } from '../utils';
 
@@ -35,20 +34,17 @@ function buildSearchQuery(item: WatchlistRow): string {
  * Check if a search entry matches a watchlist item.
  * Reuses shared filter functions from matcher.ts.
  *
- * Note: search entries are entry-level (no quality, no release-specific fulltitle),
- * so Quality and Tags filters are NOT applied here — those are enforced by the
- * enrichment scraper which has release-level detail.
+ * Note: search entries are entry-level (no quality, often null/stale lang and
+ * fulltitle), so Quality, LangRequired, and Tags filters are NOT applied here —
+ * those are enforced by the enrichment scraper which inspects release-level detail.
  */
 function entryMatchesWatchlistItem(entry: WarezSearchEntry, item: WatchlistRow): boolean {
   // Type must match
   if (item.Type && entry.type !== item.Type) return false;
 
-  // Language filter — search entries do carry language info
-  if (!meetsLanguage(entry.lang, item.LangRequired, entry.fulltitle)) return false;
-
-  // Quality and Tags are intentionally NOT checked here:
-  // search entries have no quality field and their fulltitle is just the
-  // media title (e.g. "Dutton Ranch"), not a release name with codec/format info.
+  // Quality, LangRequired, and Tags are intentionally NOT checked here:
+  // /start/search returns entry-level records where quality is absent and
+  // lang/fulltitle may be null or out of sync with individual releases under /start/d/:uid.
 
   // ID-based match (most reliable)
   if (item.ImdbId && entry.options?.imdb_id) {
@@ -109,9 +105,9 @@ export async function runSearchScraper(
         ? rawEntries.filter((e): e is WarezSearchEntry => Boolean(e && typeof e === 'object'))
         : [];
 
-      console.log(`     → ${entries.length} result(s)`);
-
       const matched = entries.filter(e => entryMatchesWatchlistItem(e, item));
+      const noMatchNote = entries.length > 0 && matched.length === 0 ? ' (none matched ID/type/title)' : '';
+      console.log(`     → ${entries.length} result(s)${noMatchNote}`);
 
       for (const entry of matched) {
         const cleanLang = Array.isArray(entry.lang)
