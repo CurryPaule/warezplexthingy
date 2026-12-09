@@ -1,4 +1,5 @@
 import type { Config } from '../config';
+import { sleep } from '../utils';
 import type {
   WarezApiResponse,
   WarezDetailResponse,
@@ -10,12 +11,28 @@ import type {
 } from './types';
 
 const WAREZ_FETCH_TIMEOUT_MS = 30_000;
+const WAREZ_FETCH_MAX_RETRIES = 2;
+const WAREZ_FETCH_RETRY_DELAY_MS = 2_000;
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+export interface WarezClientOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+  fetchFn?: typeof fetch;
+}
 
 export class WarezClient {
   private baseUrl: string;
   private headers: Record<string, string>;
+  private timeoutMs: number;
+  private maxRetries: number;
+  private retryDelayMs: number;
+  private sleepFn: (ms: number) => Promise<void>;
+  private fetchFn: typeof fetch;
 
-  constructor(config: Config) {
+  constructor(config: Config, options: WarezClientOptions = {}) {
     this.baseUrl = config.WAREZ_API_BASE;
     this.headers = {
       'Accept': 'application/json',
@@ -25,16 +42,55 @@ export class WarezClient {
     if (config.WAREZ_COOKIE) {
       this.headers['Cookie'] = config.WAREZ_COOKIE;
     }
+    this.timeoutMs = options.timeoutMs ?? WAREZ_FETCH_TIMEOUT_MS;
+    this.maxRetries = options.maxRetries ?? WAREZ_FETCH_MAX_RETRIES;
+    this.retryDelayMs = options.retryDelayMs ?? WAREZ_FETCH_RETRY_DELAY_MS;
+    this.sleepFn = options.sleepFn ?? sleep;
+    this.fetchFn = options.fetchFn ?? fetch;
   }
 
   private async fetchWithTimeout(url: string): Promise<Response> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), WAREZ_FETCH_TIMEOUT_MS);
-    try {
-      return await fetch(url, { headers: this.headers, signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+      try {
+        const response = await this.fetchFn(url, { headers: this.headers, signal: controller.signal });
+        clearTimeout(timer);
+
+        if (RETRYABLE_HTTP_STATUSES.has(response.status) && attempt < this.maxRetries) {
+          // Drain/cancel body so the underlying connection can be reused cleanly
+          await response.body?.cancel().catch(() => {});
+          const delayMs = this.retryDelayMs * Math.pow(2, attempt);
+          console.warn(
+            `  ⚠ Warez API returned HTTP ${response.status} — retrying (${attempt + 1}/${this.maxRetries}) in ${Math.round(delayMs / 1000)}s...`,
+          );
+          await this.sleepFn(delayMs);
+          continue;
+        }
+
+        return response;
+      } catch (err) {
+        clearTimeout(timer);
+        lastError = err;
+
+        if (attempt < this.maxRetries) {
+          const delayMs = this.retryDelayMs * Math.pow(2, attempt);
+          const reason = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `  ⚠ Warez API request failed (${reason}) — retrying (${attempt + 1}/${this.maxRetries}) in ${Math.round(delayMs / 1000)}s...`,
+          );
+          await this.sleepFn(delayMs);
+          continue;
+        }
+
+        throw lastError;
+      }
     }
+
+    throw lastError;
   }
 
   async fetchReleases(params: WarezFetchParams = {}): Promise<WarezApiResponse> {

@@ -22,6 +22,8 @@ import { sortDownload, parseDownloadMetadata as parseDownloadMetadataCheck } fro
 export interface ServerDeps {
   logger?: boolean;
   ntfy?: NtfyClient;
+  nocodb?: NocoDbClient;
+  createJDownloaderClient?: () => JDownloaderClient;
   runOmbiSyncFn?: () => Promise<OmbiSyncSummary>;
   runSearchFn?: () => Promise<void>;
   runEnrichFn?: () => Promise<void>;
@@ -44,9 +46,10 @@ export function buildServer(config: Config, deps: ServerDeps = {}): FastifyInsta
     });
   });
 
-  const nocodb = new NocoDbClient(config);
+  const nocodb = deps.nocodb ?? new NocoDbClient(config);
   const warez = new WarezClient(config);
   const ntfy = deps.ntfy ?? (isNtfyConfigured(config) ? new NtfyClient(config) : undefined);
+  const createJDownloaderClient = deps.createJDownloaderClient ?? (() => new JDownloaderClient(config));
 
   const execOmbiSync = deps.runOmbiSyncFn ?? (async () => {
     const ombi = new OmbiClient(config);
@@ -62,11 +65,23 @@ export function buildServer(config: Config, deps: ServerDeps = {}): FastifyInsta
   });
 
   const execPush = deps.runPushFn ?? (async () => {
+    const matched = await nocodb.getMatchesByStatus('matched');
+    if (matched.length === 0) {
+      console.log('▶ Push scraper starting...');
+      console.log('  Found 0 matched record(s) to push');
+      console.log('  Nothing to push.');
+      return;
+    }
+
     let jdownloader: JDownloaderClient | null = null;
     try {
-      jdownloader = new JDownloaderClient(config);
+      jdownloader = createJDownloaderClient();
       await jdownloader.connect();
-      await runPushScraper(jdownloader, nocodb, config, { warez, ntfy });
+      await runPushScraper(jdownloader, nocodb, config, {
+        warez,
+        ntfy,
+        preloadedMatches: matched,
+      });
     } finally {
       if (jdownloader) {
         await jdownloader.disconnect().catch(() => {});

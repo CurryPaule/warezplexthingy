@@ -44,6 +44,8 @@ export interface PushOptions {
   ntfy?: NtfyClient;
   /** Override hoster online check for alternate release fallback (for tests) */
   isHosterOnlineFn?: (stateUrl: string) => Promise<boolean>;
+  /** Optional pre-fetched matched rows to avoid querying NocoDB twice */
+  preloadedMatches?: (MatchRow & { Id: number })[];
 }
 
 interface PollOptions {
@@ -928,7 +930,7 @@ export async function runPushScraper(
 
   console.log('▶ Push scraper starting...');
 
-  const matched = await nocodb.getMatchesByStatus('matched');
+  const matched = options.preloadedMatches ?? await nocodb.getMatchesByStatus('matched');
   console.log(`  Found ${matched.length} matched record(s) to push`);
 
   if (matched.length === 0) {
